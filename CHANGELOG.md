@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-13
+
+- Redact security source secrets and reference keys in telemetry. Match DebugBundle token prefixes case-sensitively.
+
 ## [3.2.0] - 2026-11-25
 
 - Apply exact-key privacy to native capture, runtime evidence, and crash reporting while preserving validated protocol fields.

@@ -69,6 +69,8 @@ final class DebugBundlePrivacyTests: XCTestCase {
 
     func testMandatoryFieldsSurviveCustomConfigurationAndOversizedTextIsWithheld() {
         let redactor = DebugBundleRedactor(sensitiveKeys: ["customer_code"])
+        XCTAssertEqual(redactor.sanitize("source dbundle_sec_SYNTHETIC_SECRET"), .string("source [REDACTED]"))
+        XCTAssertEqual(redactor.sanitize("referenceKey=" + String(repeating: "2", count: 64)), .string("referenceKey=[REDACTED]"))
         XCTAssertEqual(redactor.sanitizeJSON(.object([
             "password": .string("secret"),
             "customer_code": .string("private"),

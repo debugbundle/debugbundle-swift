@@ -8,10 +8,10 @@ struct DebugBundleTelemetryPrivacy {
     private static let maxCustomKeyBytes = 64
     private static let baseline = [
         "password", "secret", "token", "api_key", "apikey", "access_token", "refresh_token",
-        "private_key", "passwd", "card_number", "credit_card", "cvv", "cvc", "pin", "expiry",
+        "private_key", "reference_key", "passwd", "card_number", "credit_card", "cvv", "cvc", "pin", "expiry",
         "phone", "bearer", "session_id", "otp", "verification_code", "authorization", "cookie",
         "ssn", "client_secret", "x_api_key", "set_cookie", "proxy_authorization",
-        "accessToken", "refreshToken", "privateKey", "clientSecret"
+        "accessToken", "refreshToken", "privateKey", "referenceKey", "clientSecret"
     ]
 
     let isValidConfiguration: Bool
@@ -236,7 +236,7 @@ struct DebugBundleTelemetryPrivacy {
     private static let expression4 = try? NSRegularExpression(pattern: #"(?:password|token|secret|authorization|cookie)%3[ad]"#, options: [.caseInsensitive])
     private static let expression5 = try? NSRegularExpression(pattern: #"\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]*"#, options: [.caseInsensitive])
     private static let expression6 = try? NSRegularExpression(pattern: #"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{6,}"#, options: [.caseInsensitive])
-    private static let expression7 = try? NSRegularExpression(pattern: #"\bdbundle_(?:proj|mem|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b"#, options: [.caseInsensitive])
+    private static let expression7 = try? NSRegularExpression(pattern: #"\bdbundle_(?:proj|mem|sec|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b"#, options: [])
     private static let expression8 = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_-])(?:[0-9][ -]?){12,18}[0-9](?![A-Za-z0-9_-])"#, options: [])
     private static let expression9 = try? NSRegularExpression(pattern: #"\bhttps?://[^\s<>"']+"#, options: [.caseInsensitive])
 

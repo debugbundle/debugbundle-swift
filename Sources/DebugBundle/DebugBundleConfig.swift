@@ -26,6 +26,7 @@ public struct DebugBundleConfig: Sendable {
         "access_token",
         "refresh_token",
         "private_key",
+        "reference_key",
         "passwd",
         "card_number",
         "cvv",
@@ -121,7 +122,7 @@ public struct DebugBundleConfig: Sendable {
         redactFields: Set<String> = DebugBundleConfig.defaultRedactFields,
         redactExactFields: Set<String> = [],
         headerAllowlist: Set<String> = DebugBundleConfig.defaultHeaderAllowlist,
-        sdkVersion: String = "3.2.0",
+        sdkVersion: String = "3.2.1",
         beforeSend: DebugBundleBeforeSend? = nil
     ) {
         self.projectToken = projectToken
