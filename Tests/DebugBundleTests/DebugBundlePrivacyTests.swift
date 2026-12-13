@@ -51,7 +51,7 @@ final class DebugBundlePrivacyTests: XCTestCase {
 
         let fixture = try JSONDecoder().decode(Fixture.self, from: fixtureData)
         XCTAssertEqual(fixture.policy, "telemetry-privacy-v1")
-        XCTAssertEqual(fixture.cases.count, 27)
+        XCTAssertEqual(fixture.cases.count, 28)
         XCTAssertEqual(fixture.exactKeyCases.count, 8)
 
         let redactor = DebugBundleRedactor(sensitiveKeys: [])
