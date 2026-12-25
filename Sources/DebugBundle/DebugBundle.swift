@@ -23,11 +23,14 @@ public final class DebugBundle {
 
     @discardableResult
     public static func initialize(_ config: DebugBundleConfig, transport: DebugBundleTransporting = DebugBundleNoopTransport()) -> DebugBundleClient {
-        lock.withLock {
-            client.evidence.close()
-            client = DebugBundleClient(config: config, transport: transport)
-            return client
+        let (previous, next) = lock.withLock { () -> (DebugBundleClient, DebugBundleClient) in
+            let previous = client
+            let next = DebugBundleClient(config: config, transport: transport)
+            client = next
+            return (previous, next)
         }
+        previous.dispose()
+        return next
     }
 
     public static func beginOperation() -> DebugBundleOperationScope { lock.withLock { client }.beginOperation() }
@@ -41,6 +44,14 @@ public final class DebugBundle {
     @_spi(DebugBundleRuntime) @discardableResult public static func captureRuntimeReport(_ report: DebugBundleRuntimeReport,
         context: [String: Any?] = [:], onRetained: (() -> Void)? = nil) -> Bool {
         lock.withLock { client }.captureRuntimeReport(report, context: context, onRetained: onRetained)
+    }
+
+    @_spi(DebugBundleRuntime) public static func enqueueRuntimeWork(_ work: @escaping () -> Void) {
+        lock.withLock { client }.enqueueRuntimeWork(work)
+    }
+
+    @_spi(DebugBundleRuntime) public static func performRuntimeWorkSync<T>(_ work: () -> T) -> T {
+        lock.withLock { client }.performRuntimeWorkSync(work)
     }
 
     public static func captureRecovery(_ observation: DebugBundleRecoveryObservation) { lock.withLock { client }.captureRecovery(observation) }

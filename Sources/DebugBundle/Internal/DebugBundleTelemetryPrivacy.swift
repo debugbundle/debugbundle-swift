@@ -8,9 +8,15 @@ struct DebugBundleTelemetryPrivacy {
     private static let maxCustomKeyBytes = 64
     private static let baseline = [
         "password", "secret", "token", "api_key", "apikey", "access_token", "refresh_token",
-        "private_key", "reference_key", "passwd", "card_number", "credit_card", "cvv", "cvc", "pin", "expiry",
-        "phone", "bearer", "session_id", "otp", "verification_code", "authorization", "cookie",
-        "ssn", "client_secret", "x_api_key", "set_cookie", "proxy_authorization",
+        "private_key", "reference_key", "authorization", "bearer", "cookie", "session_id",
+        "passwd", "passphrase", "pwd", "credential", "credentials", "basic_auth", "jwt",
+        "csrf", "xsrf", "signing_key", "encryption_key", "master_key", "ssh_key", "pem",
+        "keystore", "keychain", "recovery_code", "backup_code", "ssn", "credit_card",
+        "card_number", "cvv", "cvc", "pin", "expiry", "phone", "telephone", "otp",
+        "verification_code", "iban", "routing_number", "account_number", "bank_account",
+        "passport", "drivers_license", "connection_string", "database_url", "dsn",
+        "redis_url", "mongo_uri",
+        "client_secret", "x_api_key", "set_cookie", "proxy_authorization",
         "accessToken", "refreshToken", "privateKey", "referenceKey", "clientSecret"
     ]
 
@@ -18,7 +24,6 @@ struct DebugBundleTelemetryPrivacy {
     private let keys: Set<String>
     private let broadNormalized: Set<String>
     private let exactKeys: Set<String>
-    private let assignment: NSRegularExpression?
     private let exactAssignment: NSRegularExpression?
 
     static func areValidCustomKeys(additionalFields: Set<String>, exactFields: Set<String>) -> Bool {
@@ -38,7 +43,6 @@ struct DebugBundleTelemetryPrivacy {
             self.keys = []
             self.broadNormalized = []
             self.exactKeys = []
-            self.assignment = nil
             self.exactAssignment = nil
             return
         }
@@ -48,18 +52,13 @@ struct DebugBundleTelemetryPrivacy {
         self.keys = Set(broadList.map(Self.canonical).filter { !$0.isEmpty })
         self.broadNormalized = Set(broadList.map(Self.asciiLowercased))
         self.exactKeys = Set(exactTrimmed.map(Self.asciiLowercased))
-        let broadPatterns = Self.longestFirstUnique(broadList).map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        self.assignment = try? NSRegularExpression(
-            pattern: #"\b("# + broadPatterns + #")\b(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)"#,
-            options: [.caseInsensitive]
-        )
         if exactTrimmed.isEmpty {
             self.exactAssignment = nil
         } else {
             let exactPatterns = Self.longestFirstUnique(exactTrimmed).map(NSRegularExpression.escapedPattern).joined(separator: "|")
             // Non-identifier boundaries keep `tag=secret` redacted while preserving `tag_name=script` and `x-tag-name=script`.
             self.exactAssignment = try? NSRegularExpression(
-                pattern: #"(?<![A-Za-z0-9_-])("# + exactPatterns + #")(?![A-Za-z0-9_-])(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)"#,
+                pattern: #"(?<![A-Za-z0-9_.-])("# + exactPatterns + #")(?![A-Za-z0-9_.-])(["']?\s*[:=]\s*)("(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s&,;]+)"#,
                 options: [.caseInsensitive]
             )
         }
@@ -151,7 +150,8 @@ struct DebugBundleTelemetryPrivacy {
         if broadNormalized.contains(Self.asciiLowercased(trimmed)) {
             return true
         }
-        let segmented = Self.replace(Self.expression1, in: trimmed, with: "$1_$2")
+        let withAcronyms = Self.replace(Self.acronymBoundary, in: trimmed, with: "$1_$2")
+        let segmented = Self.replace(Self.camelBoundary, in: withAcronyms, with: "$1_$2")
         let parts = Self.asciiLowercased(segmented).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         for start in parts.indices {
             var joined = ""
@@ -170,45 +170,79 @@ struct DebugBundleTelemetryPrivacy {
     }
 
     private func scrubText(_ text: String, scanURLs: Bool = true) -> String {
-        if Self.contains(Self.expression2, in: text) && !Self.contains(Self.expression3, in: text) { return Self.marker }
-        var output = text
-        if Self.contains(Self.expression4, in: text) {
-            guard let decoded = text.removingPercentEncoding else { return Self.marker }
-            output = decoded
+        if Self.contains(Self.pemStartRegex, in: text) && !Self.contains(Self.pemRegex, in: text) { return Self.marker }
+        var output = Self.replaceMatches(Self.percentEncodedAssignmentRegex, in: text) { match, source in
+            guard let lhsRange = Range(match.range(at: 1), in: source),
+                  let sepRange = Range(match.range(at: 2), in: source) else { return nil }
+            let lhs = String(source[lhsRange])
+            guard isSensitiveKey(lhs) else { return nil }
+            let sep = source[sepRange].lowercased() == "a" ? ":" : "="
+            return "\(lhs)\(sep)\(Self.marker)"
         }
-        output = Self.replace(Self.expression3, in: output, with: Self.marker)
-        output = Self.replace(Self.expression5, in: output, with: "$1: [REDACTED]")
-        output = Self.replace(Self.expression6, in: output, with: "$1 [REDACTED]")
-        output = Self.replace(Self.expression7, in: output, with: Self.marker)
-        output = Self.replace(assignment, in: output, with: "$1$2[REDACTED]")
+        // Scrub URLs and database/broker connection strings before generic assignments so
+        // `scheme://token:secret@host` retains host/port context and encodes `[REDACTED]`.
+        if scanURLs {
+            output = Self.mapMatches(Self.urlRegex, in: output) { candidate in
+                let raw = Self.trimTrailingURLDelimiters(candidate)
+                return scrubURL(raw) + candidate.dropFirst(raw.count)
+            }
+        }
+        output = Self.replace(Self.pemRegex, in: output, with: Self.marker)
+        output = Self.replace(Self.headerRegex, in: output, with: "$1: [REDACTED]")
+        output = Self.replace(Self.bearerRegex, in: output, with: "$1 [REDACTED]")
+        output = Self.replace(Self.debugBundleTokenRegex, in: output, with: Self.marker)
+        for pattern in Self.highConfidenceTokenRegexes {
+            output = Self.replace(pattern, in: output, with: Self.marker)
+        }
+        output = Self.replace(Self.ssnRegex, in: output, with: Self.marker)
+        output = Self.replaceMatches(Self.genericAssignmentRegex, in: output) { match, source in
+            guard let lhsRange = Range(match.range(at: 1), in: source),
+                  let sepRange = Range(match.range(at: 2), in: source),
+                  let valRange = Range(match.range(at: 3), in: source) else { return nil }
+            let rawVal = String(source[valRange])
+            if Self.isAlreadyRedactedValue(rawVal) { return nil }
+            let lhs = String(source[lhsRange])
+            guard isSensitiveKey(lhs) else { return nil }
+            return "\(lhs)\(source[sepRange])\(Self.marker)"
+        }
         if !exactKeys.isEmpty {
-            output = Self.replace(exactAssignment, in: output, with: "$1$2[REDACTED]")
+            output = Self.replaceMatches(exactAssignment, in: output) { match, source in
+                guard let lhsRange = Range(match.range(at: 1), in: source),
+                      let sepRange = Range(match.range(at: 2), in: source),
+                      let valRange = Range(match.range(at: 3), in: source) else { return nil }
+                if Self.isAlreadyRedactedValue(String(source[valRange])) { return nil }
+                return "\(source[lhsRange])\(source[sepRange])\(Self.marker)"
+            }
         }
-        output = Self.mapMatches(Self.expression8, in: output) { candidate in
+        return Self.mapMatches(Self.cardRegex, in: output) { candidate in
             validCard(candidate) ? Self.marker : candidate
-        }
-        if !scanURLs { return output }
-        return Self.mapMatches(Self.expression9, in: output) { candidate in
-            let raw = String(candidate.dropLast(candidate.reversed().prefix(while: { ").,;".contains($0) }).count))
-            return scrubURL(raw) + candidate.dropFirst(raw.count)
         }
     }
 
     private func scrubURL(_ raw: String) -> String {
-        guard var components = URLComponents(string: raw), components.host != nil else {
+        guard var components = URLComponents(string: raw), let host = components.host, !host.isEmpty else {
             return Self.marker
         }
         if components.user != nil || components.password != nil {
             components.user = "REDACTED"
             components.password = nil
         }
+        let lowerHost = Self.asciiLowercased(host)
+        if lowerHost == "hooks.slack.com",
+           Self.contains(Self.slackWebhookPathRegex, in: components.path) {
+            components.path = "/services/[REDACTED]"
+        } else if (lowerHost == "discord.com" || lowerHost == "discordapp.com" || lowerHost.hasSuffix(".discord.com")),
+                  Self.contains(Self.discordWebhookPathRegex, in: components.path) {
+            components.path = Self.replace(Self.discordWebhookPathRegex, in: components.path, with: "$1[REDACTED]")
+        }
         components.fragment = nil
         if let items = components.queryItems {
-            components.queryItems = items.compactMap { item in
+            let filtered: [URLQueryItem] = items.compactMap { item in
                 guard item.name.utf8.prefix(129).count <= 128, scrubText(item.name, scanURLs: false) == item.name else { return nil }
                 let value = item.value ?? ""
                 return URLQueryItem(name: item.name, value: isSensitiveKey(item.name) || scrubText(value, scanURLs: false) != value ? Self.marker : item.value)
             }
+            components.queryItems = filtered.isEmpty ? nil : filtered
         }
         return components.string ?? Self.marker
     }
@@ -224,21 +258,69 @@ struct DebugBundleTelemetryPrivacy {
         return sum.isMultiple(of: 10)
     }
 
-    private static let pemStart = #"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"#
-    private static let pem = #"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"#
-    private static let malformedLabel = #"(?:password|token|secret|authorization|cookie)["']?\s*[:=]"#
+    private static let pemStart = #"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"#
+    private static let pem = #"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"#
+    private static let malformedLabel = #"(?:password|token|secret|authorization|cookie|api_key|apikey)["']?\s*[:=]"#
 
     private static let expression0 = try? NSRegularExpression(pattern: malformedLabel, options: [.caseInsensitive])
-    // Camel-case boundary splitting must stay case-sensitive so plain words (e.g. `preference`) are not split mid-word.
-    private static let expression1 = try? NSRegularExpression(pattern: #"([a-z0-9])([A-Z])"#, options: [])
-    private static let expression2 = try? NSRegularExpression(pattern: pemStart, options: [.caseInsensitive])
-    private static let expression3 = try? NSRegularExpression(pattern: pem, options: [.caseInsensitive])
-    private static let expression4 = try? NSRegularExpression(pattern: #"(?:password|token|secret|authorization|cookie)%3[ad]"#, options: [.caseInsensitive])
-    private static let expression5 = try? NSRegularExpression(pattern: #"\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]*"#, options: [.caseInsensitive])
-    private static let expression6 = try? NSRegularExpression(pattern: #"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{6,}"#, options: [.caseInsensitive])
-    private static let expression7 = try? NSRegularExpression(pattern: #"\bdbundle_(?:proj|mem|sec|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b"#, options: [])
-    private static let expression8 = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_-])(?:[0-9][ -]?){12,18}[0-9](?![A-Za-z0-9_-])"#, options: [])
-    private static let expression9 = try? NSRegularExpression(pattern: #"\bhttps?://[^\s<>"']+"#, options: [.caseInsensitive])
+    // Acronym and camel-case boundary splitting must stay case-sensitive so plain words (e.g. `preference`) are not split mid-word.
+    private static let acronymBoundary = try? NSRegularExpression(pattern: #"([A-Z]+)([A-Z][a-z])"#, options: [])
+    private static let camelBoundary = try? NSRegularExpression(pattern: #"([a-z0-9])([A-Z])"#, options: [])
+    private static let pemStartRegex = try? NSRegularExpression(pattern: pemStart, options: [.caseInsensitive])
+    private static let pemRegex = try? NSRegularExpression(pattern: pem, options: [.caseInsensitive])
+    private static let percentEncodedAssignmentRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,128})%3([adAD])((?:%[0-9A-Fa-f]{2}|[^\s&,;])+)"#,
+        options: []
+    )
+    private static let headerRegex = try? NSRegularExpression(pattern: #"\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]*"#, options: [.caseInsensitive])
+    private static let bearerRegex = try? NSRegularExpression(pattern: #"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{4,}={0,2}(?![A-Za-z0-9._~+/=-])"#, options: [.caseInsensitive])
+    private static let debugBundleTokenRegex = try? NSRegularExpression(pattern: #"\bdbundle_(?:proj|mem|sec|probe|agent|invite|org_invite|org_transfer|whsec|asec)_[A-Za-z0-9_-]+\b"#, options: [])
+    private static let highConfidenceTokenRegexes: [NSRegularExpression?] = [
+        try? NSRegularExpression(pattern: #"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z]{16,})\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bsk-(?:proj-|ant-)[A-Za-z0-9_-]{20,}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bAIza[0-9A-Za-z_-]{35}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bxox[bpears]-[0-9A-Za-z-]{10,}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bsbp_[a-f0-9]{40}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\bre_[A-Za-z0-9_]{20,}\b"#, options: []),
+        try? NSRegularExpression(pattern: #"\b(?:npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{20,})\b"#, options: [])
+    ]
+    private static let ssnRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_-])(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![A-Za-z0-9_-])"#,
+        options: []
+    )
+    private static let genericAssignmentRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,128})(["']?\s*[:=]\s*)("(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s&,;]+)"#,
+        options: []
+    )
+    private static let cardRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_-])(?:[0-9][ -]?){12,18}[0-9](?![A-Za-z0-9_-])"#, options: [])
+    private static let urlRegex = try? NSRegularExpression(
+        pattern: #"\b(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|s?ftp|wss?)://[^\s<>"']+"#,
+        options: [.caseInsensitive]
+    )
+    private static let slackWebhookPathRegex = try? NSRegularExpression(pattern: #"^/services/[^/]+"#, options: [.caseInsensitive])
+    private static let discordWebhookPathRegex = try? NSRegularExpression(pattern: #"^(/api(?:/v\d+)?/webhooks/\d+/)[^/]+"#, options: [.caseInsensitive])
+
+    private static func isAlreadyRedactedValue(_ rawVal: String) -> Bool {
+        rawVal == marker || rawVal == "\"\(marker)\"" || rawVal == "'\(marker)'" || rawVal == "%5BREDACTED%5D"
+    }
+
+    private static func trimTrailingURLDelimiters(_ candidate: String) -> String {
+        var raw = candidate
+        while let last = raw.last {
+            if ").,;".contains(last) {
+                raw.removeLast()
+            } else if last == "]" && raw.filter({ $0 == "]" }).count > raw.filter({ $0 == "[" }).count {
+                raw.removeLast()
+            } else {
+                break
+            }
+        }
+        return raw
+    }
 
     private static func asciiLowercased(_ text: String) -> String {
         String(decoding: text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
@@ -270,6 +352,22 @@ struct DebugBundleTelemetryPrivacy {
         for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let range = Range(match.range, in: result) else { return marker }
             result.replaceSubrange(range, with: transform(String(result[range])))
+        }
+        return result
+    }
+
+    private static func replaceMatches(
+        _ expression: NSRegularExpression?,
+        in text: String,
+        transform: (NSTextCheckingResult, String) -> String?
+    ) -> String {
+        guard let expression else { return marker }
+        var result = text
+        for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: result) else { return marker }
+            if let replacement = transform(match, result) {
+                result.replaceSubrange(range, with: replacement)
+            }
         }
         return result
     }

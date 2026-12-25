@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 public final class DebugBundleClient {
     let evidence: DebugBundleEvidenceController
     let config: DebugBundleConfig
@@ -38,7 +41,10 @@ public final class DebugBundleClient {
     private var sessionSampledIn: Bool
     var clearBreadcrumbsOnNextSuccess = false
     var clearProbesOnNextSuccess = false
-    private var periodicFlushTask: Task<Void, Never>?
+    private var delayedFlushTask: Task<Void, Never>?
+    private var flushInProgressCount = 0
+    private var isDisposed = false
+    private var memoryWarningRegistration: (center: NotificationCenter, token: NSObjectProtocol)?
     public init(
         config: DebugBundleConfig,
         transport: DebugBundleTransporting? = nil,
@@ -76,7 +82,7 @@ public final class DebugBundleClient {
                 osVersion: processInfo.operatingSystemVersionString,
                 locale: locale,
                 timezone: timezone,
-                freeMemoryBytes: processInfo.physicalMemory > Int64.max ? Int64.max : Int64(processInfo.physicalMemory)
+                freeMemoryBytes: debugBundleAvailableMemoryBytes()
             )
         }
         self.redactor = DebugBundleRedactor(sensitiveKeys: config.redactFields, exactKeys: config.redactExactFields)
@@ -92,7 +98,7 @@ public final class DebugBundleClient {
             protect: { protectDebugBundleEvent($0, redactor: activeRedactor) },
             prepare: { [weak self] in self?.prepareOnWorker($0, capturedAt: $1, deferredError: $2, needsDeviceContext: $3, runBeforeSend: $4) },
             pressureEvent: { [weak self] in self?.makePressureEvent($0) },
-            onReady: { [weak self] in self?.scheduleAutomaticFlush() },
+            onReady: { [weak self] in self?.handleDeliveryReady() },
             onPrepared: { activeEvidence.prepared($0) },
             onDropped: { if $0.eventType == "diagnostic_context" { activeEvidence.budget.release($0.eventId) } },
             onRestored: { activeEvidence.budget.restore($0) },
@@ -104,15 +110,75 @@ public final class DebugBundleClient {
             if status == .connected { self?.scheduleAutomaticFlush(force: true) }
         }
         if config.enabled, !config.projectToken.isEmpty {
-            startPeriodicFlushLoop()
+            #if canImport(UIKit)
+            installMemoryWarningObserver(
+                center: .default,
+                name: UIApplication.didReceiveMemoryWarningNotification
+            )
+            #endif
             _ = scheduleRemoteConfig(force: true)
         }
     }
 
-    deinit {
-        evidence.close()
-        periodicFlushTask?.cancel()
+    public func dispose() {
+        let registration = lock.withLock { () -> (center: NotificationCenter, token: NSObjectProtocol)? in
+            isDisposed = true
+            delayedFlushTask?.cancel()
+            delayedFlushTask = nil
+            let current = memoryWarningRegistration
+            memoryWarningRegistration = nil
+            return current
+        }
+        if let registration {
+            registration.center.removeObserver(registration.token)
+        }
         connectivityMonitor?.setUpdateHandler(nil)
+        evidence.close()
+    }
+
+    deinit {
+        dispose()
+    }
+
+    @_spi(DebugBundleRuntime) public func enqueueRuntimeWork(_ work: @escaping () -> Void) {
+        delivery.enqueueRuntimeWork(work)
+    }
+
+    @_spi(DebugBundleRuntime) public func performRuntimeWorkSync<T>(_ work: () -> T) -> T {
+        delivery.performOnWorkerSync(work)
+    }
+
+    func installMemoryWarningObserver(center: NotificationCenter, name: Notification.Name) {
+        let existing = lock.withLock { () -> (center: NotificationCenter, token: NSObjectProtocol)? in
+            guard !isDisposed else { return nil }
+            let previous = memoryWarningRegistration
+            memoryWarningRegistration = nil
+            return previous
+        }
+        if let existing {
+            existing.center.removeObserver(existing.token)
+        }
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            self?.recordMemoryWarningBreadcrumb()
+        }
+        let removeImmediately = lock.withLock { () -> Bool in
+            if isDisposed {
+                return true
+            }
+            memoryWarningRegistration = (center: center, token: token)
+            return false
+        }
+        if removeImmediately {
+            center.removeObserver(token)
+        }
+    }
+
+    private func recordMemoryWarningBreadcrumb() {
+        recordBreadcrumb(
+            breadcrumbType: "memory_warning",
+            route: lock.withLock { lastScreenName },
+            data: ["source": "system_memory_warning"]
+        )
     }
 
     public var evidenceCapabilities: DebugBundleEvidenceCapabilities { evidence.capabilities(lock.withLock { capturePolicy.diagnosticsAllowed }) }
@@ -249,10 +315,26 @@ public final class DebugBundleClient {
     private var flushTimeout: TimeInterval { min(max(config.requestTimeout, 0.001), 60) }
 
     public func flush() async {
+        lock.withLock {
+            flushInProgressCount += 1
+            delayedFlushTask?.cancel()
+            delayedFlushTask = nil
+        }
+        defer {
+            let shouldReschedule = lock.withLock { () -> Bool in
+                flushInProgressCount -= 1
+                return flushInProgressCount == 0 && !isDisposed && connectivityMonitor?.currentStatus != .disconnected
+            }
+            if shouldReschedule && delivery.readyCount > 0 {
+                scheduleDelayedFlush()
+            }
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + flushTimeout
         let configuration = scheduleRemoteConfig(force: false)
         guard await delivery.waitUntilIdle(timeout: deadline - ProcessInfo.processInfo.systemUptime) else { return }
         let signal = lock.withLock { () -> DebugBundleCompletion? in
+            delayedFlushTask?.cancel()
+            delayedFlushTask = nil
             if let flushSignal { return flushSignal }
             if connectivityMonitor?.currentStatus == .disconnected {
                 statusValue = .degraded
@@ -348,7 +430,9 @@ public final class DebugBundleClient {
     func scheduleAutomaticFlush(force: Bool = false) {
         guard force || delivery.readyCount >= config.batchSize else { return }
         let start = lock.withLock { () -> Bool in
-            guard !automaticFlushScheduled, flushSignal == nil else { return false }
+            guard !isDisposed, !automaticFlushScheduled, flushSignal == nil else { return false }
+            delayedFlushTask?.cancel()
+            delayedFlushTask = nil
             automaticFlushScheduled = true
             return true
         }
@@ -358,6 +442,22 @@ public final class DebugBundleClient {
                 await self.flush()
                 self.lock.withLock { self.automaticFlushScheduled = false }
             }
+        }
+    }
+
+    private func handleDeliveryReady() {
+        let ready = delivery.readyCount
+        guard ready > 0 else {
+            cancelDelayedFlush()
+            return
+        }
+        if lock.withLock({ flushInProgressCount > 0 }) {
+            return
+        }
+        if ready >= config.batchSize {
+            scheduleAutomaticFlush(force: true)
+        } else {
+            scheduleDelayedFlush()
         }
     }
 
@@ -701,18 +801,29 @@ public final class DebugBundleClient {
         }
     }
 
-    private func startPeriodicFlushLoop() {
-        periodicFlushTask?.cancel()
+    private func scheduleDelayedFlush() {
+        guard config.enabled, !config.projectToken.isEmpty else { return }
         let sleeper = sleep
         let interval = config.flushInterval
-        periodicFlushTask = Task { [weak self] in
-            while !Task.isCancelled {
+        lock.withLock {
+            guard !isDisposed, delayedFlushTask == nil else { return }
+            delayedFlushTask = Task { [weak self] in
                 await sleeper(interval)
-                guard !Task.isCancelled else {
-                    return
+                guard !Task.isCancelled, let self else { return }
+                let shouldFlush = self.lock.withLock { () -> Bool in
+                    self.delayedFlushTask = nil
+                    return !self.isDisposed
                 }
-                await self?.flush()
+                guard shouldFlush else { return }
+                await self.flush()
             }
+        }
+    }
+
+    private func cancelDelayedFlush() {
+        lock.withLock {
+            delayedFlushTask?.cancel()
+            delayedFlushTask = nil
         }
     }
 

@@ -11,7 +11,7 @@ struct DebugBundleRedactor {
         exactKeys: Set<String> = [],
         maxDepth: Int = 6,
         maxCollectionCount: Int = 50,
-        maxStringLength: Int = 4096
+        maxStringLength: Int = 16 * 1024
     ) {
         self.maxDepth = maxDepth
         self.maxCollectionCount = maxCollectionCount

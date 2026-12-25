@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-25
+
+- Expand telemetry privacy redaction to cover acronym keys, database/broker connection strings, provider tokens, Slack/Discord webhook URLs, PEM private keys, SSNs, and percent-encoded text aligned with the shared privacy conformance corpus.
+- Replace continuous periodic flush loops with on-demand delayed flush scheduling, add `dispose()` lifecycle cleanup, capture `memory_warning` breadcrumbs with available-memory reporting, and offload runtime/crash-replay work onto the delivery queue.
+
 ## [3.2.1] - 2026-12-13
 
 - Redact security source secrets and reference keys in telemetry. Match DebugBundle token prefixes case-sensitively.

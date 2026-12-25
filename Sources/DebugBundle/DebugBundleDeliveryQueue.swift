@@ -33,6 +33,7 @@ final class DebugBundleDeliveryQueue {
             self.event = event; self.bytes = bytes; self.capturedAt = capturedAt; self.ready = ready
         }
     }
+    private static let workerSpecificKey = DispatchSpecificKey<UInt8>()
     private let lock = NSLock()
     private let worker = DispatchQueue(label: "com.debugbundle.delivery", qos: .default)
     private let config: DebugBundleConfig
@@ -48,6 +49,7 @@ final class DebugBundleDeliveryQueue {
     private let onPersisted: ([DebugBundleEventEnvelope]) -> Void
     private let onReady: () -> Void
     private var entries: [Entry] = []
+    private var pendingRuntimeWork: [() -> Void] = []
     private var retainedBytes = 0
     private var loaded = false
     private var scheduled = false
@@ -70,9 +72,24 @@ final class DebugBundleDeliveryQueue {
         self.config = config; self.store = store; self.clock = clock
         self.protect = protect; self.prepare = prepare; self.pressureEvent = pressureEvent; self.onReady = onReady
         self.onPrepared = onPrepared; self.onDropped = onDropped; self.onRestored = onRestored; self.retainRestored = retainRestored; self.onPersisted = onPersisted
+        self.worker.setSpecific(key: Self.workerSpecificKey, value: 1)
     }
 
     func start() { lock.withLock { scheduleLocked() } }
+
+    func enqueueRuntimeWork(_ work: @escaping () -> Void) {
+        lock.withLock {
+            pendingRuntimeWork.append(work)
+            scheduleLocked()
+        }
+    }
+
+    func performOnWorkerSync<T>(_ work: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: Self.workerSpecificKey) == 1 {
+            return work()
+        }
+        return worker.sync(execute: work)
+    }
 
     func canAdmit(priority: Int) -> Bool {
         lock.withLock {
@@ -252,6 +269,13 @@ final class DebugBundleDeliveryQueue {
             lock.withLock { loaded = true; dirty = true }
         }
         while true {
+            let runtimeWork = lock.withLock { () -> (() -> Void)? in
+                pendingRuntimeWork.isEmpty ? nil : pendingRuntimeWork.removeFirst()
+            }
+            if let runtimeWork {
+                runtimeWork()
+                continue
+            }
             let pending = lock.withLock { () -> Entry? in
                 pruneLocked()
                 guard let entry = entries.first(where: { !$0.ready && !$0.removed && $0.leases == 0 }) else { return nil }
@@ -307,7 +331,7 @@ final class DebugBundleDeliveryQueue {
                 continue
             }
             let signal = lock.withLock { () -> DebugBundleCompletion? in
-                if dirty || entries.contains(where: { !$0.ready && !$0.removed }) { return nil }
+                if dirty || !pendingRuntimeWork.isEmpty || entries.contains(where: { !$0.ready && !$0.removed }) { return nil }
                 scheduled = false
                 return idle
             }

@@ -51,7 +51,7 @@ final class DebugBundlePrivacyTests: XCTestCase {
 
         let fixture = try JSONDecoder().decode(Fixture.self, from: fixtureData)
         XCTAssertEqual(fixture.policy, "telemetry-privacy-v1")
-        XCTAssertEqual(fixture.cases.count, 28)
+        XCTAssertEqual(fixture.cases.count, 30)
         XCTAssertEqual(fixture.exactKeyCases.count, 8)
 
         let redactor = DebugBundleRedactor(sensitiveKeys: [])
@@ -80,7 +80,62 @@ final class DebugBundlePrivacyTests: XCTestCase {
             "customer_code": .string("[REDACTED]"),
             "status": .number(503)
         ]))
-        XCTAssertEqual(redactor.sanitize("x".padding(toLength: 4096, withPad: "x", startingAt: 0) + " password=secret"), .string("[REDACTED]"))
+        let preservedStack = String(repeating: "at frame()\n", count: 900) + "password=secret"
+        XCTAssertGreaterThan(preservedStack.utf8.count, 4096)
+        XCTAssertLessThan(preservedStack.utf8.count, 16 * 1024)
+        let redactedStack = redactor.sanitize(preservedStack)
+        XCTAssertEqual(redactedStack, .string(String(repeating: "at frame()\n", count: 900) + "password=[REDACTED]"))
+
+        XCTAssertEqual(redactor.sanitize(String(repeating: "x", count: 16 * 1024) + " password=secret"), .string("[REDACTED]"))
+    }
+
+    func testAcronymKeysConnectionStringsProviderTokensPemAndSsnRedaction() {
+        let redactor = DebugBundleRedactor(sensitiveKeys: [])
+        let output = redactor.sanitizeJSON(.object([
+            "DBPassword": .string("s1"),
+            "JWTToken": .string("s2"),
+            "HTTPAuthorization": .string("s3"),
+            "SSLPrivateKey": .string("s4"),
+            "postgres": .string("postgres://admin:secret@db.internal:5432/app?sslmode=require"),
+            "redis": .string("redis://:secret@cache.internal:6379/0"),
+            "mongo": .string("mongodb+srv://user:secret@cluster.example.net/app?authSource=admin"),
+            "mysql": .string("mysql://root:secret@mysql.internal:3306/db"),
+            "amqp": .string("amqp://guest:secret@broker.internal:5672/vhost"),
+            "bracketed": .string("see [https://alice:secret@example.test/checkout] now"),
+            "slackWebhook": .string("https://hooks.slack.com/services/" + "T00000000/" + "B00000000/" + "XXXXXXXXXXXXXXXXXXXXXXXX"),
+            "discordWebhook": .string("https://discord.com/api/v10/webhooks/123456789/supersecrettoken"),
+            "tokens": .string([
+                "dbundle_whsec_" + "SYNTHETIC_WHSEC",
+                "dbundle_asec_" + "SYNTHETIC_ASEC",
+                "AKIA" + "IOSFODNN7EXAMPLE",
+                "ghp_" + "1234567890abcdefghijklmnopqrstuvwxyzABCD",
+                "xoxb-" + "1234567890-abcdefghijkl",
+                "sk_live_" + "1234567890abcdefghij",
+                "123-45-6789"
+            ].joined(separator: " ")),
+            "negativeControl": .string("000-45-6789 666-45-6789 900-45-6789 123-00-6789 123-45-0000"),
+            "rsaPem": .string("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"),
+            "plusText": .string("sum=1+2 token%3Dsecret 100% ok")
+        ]))
+
+        XCTAssertEqual(output, .object([
+            "DBPassword": .string("[REDACTED]"),
+            "JWTToken": .string("[REDACTED]"),
+            "HTTPAuthorization": .string("[REDACTED]"),
+            "SSLPrivateKey": .string("[REDACTED]"),
+            "postgres": .string("postgres://REDACTED@db.internal:5432/app?sslmode=require"),
+            "redis": .string("redis://REDACTED@cache.internal:6379/0"),
+            "mongo": .string("mongodb+srv://REDACTED@cluster.example.net/app?authSource=admin"),
+            "mysql": .string("mysql://REDACTED@mysql.internal:3306/db"),
+            "amqp": .string("amqp://REDACTED@broker.internal:5672/vhost"),
+            "bracketed": .string("see [https://REDACTED@example.test/checkout] now"),
+            "slackWebhook": .string("https://hooks.slack.com/services/%5BREDACTED%5D"),
+            "discordWebhook": .string("https://discord.com/api/v10/webhooks/123456789/%5BREDACTED%5D"),
+            "tokens": .string("[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"),
+            "negativeControl": .string("000-45-6789 666-45-6789 900-45-6789 123-00-6789 123-45-0000"),
+            "rsaPem": .string("[REDACTED]"),
+            "plusText": .string("sum=1+2 token=[REDACTED] 100% ok")
+        ]))
     }
 
     func testExactKeyEscapesRegexMetacharactersAndEnforcesCombinedCustomKeyBounds() {

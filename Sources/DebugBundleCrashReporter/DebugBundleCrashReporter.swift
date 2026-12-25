@@ -56,6 +56,8 @@ public struct DebugBundleCrashEvidence: Codable, Sendable, Equatable {
 
 public final class DebugBundleCrashEvidenceStore {
     private static let ioLock = NSLock()
+    private let replayLock = NSLock()
+    private var replayInFlight = false
     private let fileURL: URL
     private var redactFields = DebugBundleConfig.defaultRedactFields
     private var redactExactFields: Set<String> = []
@@ -164,20 +166,69 @@ public final class DebugBundleCrashEvidenceStore {
         defer { Self.ioLock.unlock() }
         if readUnlocked() == record { clearUnlocked() }
     }
+    func beginAsyncReplay() -> Bool {
+        replayLock.lock()
+        defer { replayLock.unlock() }
+        guard !replayInFlight else { return false }
+        replayInFlight = true
+        return true
+    }
+    func endAsyncReplay() {
+        replayLock.lock()
+        defer { replayLock.unlock() }
+        replayInFlight = false
+    }
 }
 
 public enum DebugBundleCrashReporter {
     @discardableResult public static func replayPendingCrash(store: DebugBundleCrashEvidenceStore) -> Bool {
-        guard let record = store.prepareReplay(), let id = record.eventId else { return false }
-        let report = DebugBundleRuntimeReport(eventId: id, name: record.errorType, message: record.message,
-            occurredAt: record.occurredAt, stackTrace: record.stackTrace, traceOrigin: record.traceOrigin)
-        return DebugBundle.captureRuntimeReport(report, context: replayContext(record), onRetained: { store.clearIfMatching(record) })
+        if Thread.isMainThread {
+            guard store.beginAsyncReplay() else { return false }
+            DebugBundle.enqueueRuntimeWork {
+                defer { store.endAsyncReplay() }
+                _ = replayOnDeliveryWorker(store: store, client: nil)
+            }
+            return true
+        }
+        return DebugBundle.performRuntimeWorkSync {
+            replayOnDeliveryWorker(store: store, client: nil)
+        }
     }
     @discardableResult public static func replayPendingCrash(store: DebugBundleCrashEvidenceStore, client: DebugBundleClient) -> Bool {
+        if Thread.isMainThread {
+            guard store.beginAsyncReplay() else { return false }
+            client.enqueueRuntimeWork {
+                defer { store.endAsyncReplay() }
+                _ = replayOnDeliveryWorker(store: store, client: client)
+            }
+            return true
+        }
+        return client.performRuntimeWorkSync {
+            replayOnDeliveryWorker(store: store, client: client)
+        }
+    }
+    @discardableResult public static func replayPendingCrashAsync(store: DebugBundleCrashEvidenceStore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DebugBundle.enqueueRuntimeWork {
+                continuation.resume(returning: replayOnDeliveryWorker(store: store, client: nil))
+            }
+        }
+    }
+    @discardableResult public static func replayPendingCrashAsync(store: DebugBundleCrashEvidenceStore, client: DebugBundleClient) async -> Bool {
+        await withCheckedContinuation { continuation in
+            client.enqueueRuntimeWork {
+                continuation.resume(returning: replayOnDeliveryWorker(store: store, client: client))
+            }
+        }
+    }
+    private static func replayOnDeliveryWorker(store: DebugBundleCrashEvidenceStore, client: DebugBundleClient?) -> Bool {
         guard let record = store.prepareReplay(), let id = record.eventId else { return false }
         let report = DebugBundleRuntimeReport(eventId: id, name: record.errorType, message: record.message,
             occurredAt: record.occurredAt, stackTrace: record.stackTrace, traceOrigin: record.traceOrigin)
-        return client.captureRuntimeReport(report, context: replayContext(record), onRetained: { store.clearIfMatching(record) })
+        if let client {
+            return client.captureRuntimeReport(report, context: replayContext(record), onRetained: { store.clearIfMatching(record) })
+        }
+        return DebugBundle.captureRuntimeReport(report, context: replayContext(record), onRetained: { store.clearIfMatching(record) })
     }
     private static func replayContext(_ record: DebugBundleCrashEvidence) -> [String: Any?] {
         ["fatal_crash": true, "crash_replayed": true, "mechanism": record.mechanism, "thread_name": record.threadName,

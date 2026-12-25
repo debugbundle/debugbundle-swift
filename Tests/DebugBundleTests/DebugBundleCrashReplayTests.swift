@@ -85,6 +85,104 @@ final class DebugBundleCrashReplayTests: XCTestCase {
         XCTAssertEqual(store.load()?.eventId, newer.eventId)
         XCTAssertEqual(store.load()?.message, "new crash")
     }
+
+    func testMainThreadReplayDispatchesOffMainThreadAndReplaysCrash() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DebugBundleCrashEvidenceStore(fileURL: directory.appendingPathComponent("fatal.json"))
+        let saved = DebugBundleCrashReporter.persistFatalCrash(
+            NSError(domain: "LaunchCrash", code: 7, userInfo: [NSLocalizedDescriptionKey: "launched after crash"]),
+            traceOrigin: .nativeFatal,
+            store: store,
+            occurredAt: Date().addingTimeInterval(-30)
+        )
+        let transport = RecordingTransport()
+        let client = makeIsolatedClient(
+            config: DebugBundleConfig(
+                projectToken: "fictional",
+                service: "ios",
+                offlineQueueURL: directory.appendingPathComponent("queue.json")
+            ),
+            transport: transport,
+            random: { 0 }
+        )
+
+        let dispatchedOnMain = await MainActor.run {
+            XCTAssertTrue(Thread.isMainThread)
+            return DebugBundleCrashReporter.replayPendingCrash(store: store, client: client)
+        }
+        XCTAssertTrue(dispatchedOnMain)
+
+        await client.flush()
+        XCTAssertNil(store.load())
+
+        let events = await transport.recordedBatches().flatMap { $0 }
+        let event = try XCTUnwrap(events.first)
+        XCTAssertEqual(event.eventId, saved.eventId)
+        XCTAssertEqual(event.payload["message"], .string("launched after crash"))
+    }
+
+    @MainActor
+    func testReplayPendingCrashAsyncRunsOffMainThreadAndHandlesEmptyAndPopulatedStores() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DebugBundleCrashEvidenceStore(fileURL: directory.appendingPathComponent("fatal.json"))
+        let transport = RecordingTransport()
+        let client = makeIsolatedClient(
+            config: DebugBundleConfig(
+                projectToken: "fictional",
+                service: "ios",
+                offlineQueueURL: directory.appendingPathComponent("queue.json")
+            ),
+            transport: transport,
+            random: { 0 }
+        )
+
+        XCTAssertTrue(Thread.isMainThread)
+        let emptyResult = await DebugBundleCrashReporter.replayPendingCrashAsync(store: store, client: client)
+        XCTAssertFalse(emptyResult)
+
+        let saved = DebugBundleCrashReporter.persistFatalCrash(
+            NSError(domain: "AsyncCrash", code: 9, userInfo: [NSLocalizedDescriptionKey: "async replayed"]),
+            store: store
+        )
+        let populatedResult = await DebugBundleCrashReporter.replayPendingCrashAsync(store: store, client: client)
+        XCTAssertTrue(populatedResult)
+
+        await client.flush()
+        XCTAssertNil(store.load())
+        let events = await transport.recordedBatches().flatMap { $0 }
+        XCTAssertEqual(events.first?.eventId, saved.eventId)
+    }
+
+    func testGlobalMainThreadAndAsyncReplayUseActiveSharedClient() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = RecordingTransport()
+        DebugBundle.initialize(
+            DebugBundleConfig(
+                projectToken: "fictional",
+                service: "ios",
+                offlineQueueURL: directory.appendingPathComponent("queue.json")
+            ),
+            transport: transport
+        )
+        let store = DebugBundleCrashEvidenceStore(fileURL: directory.appendingPathComponent("fatal.json"))
+        let empty = await DebugBundleCrashReporter.replayPendingCrashAsync(store: store)
+        XCTAssertFalse(empty)
+
+        let saved = DebugBundleCrashReporter.persistFatalCrash(
+            NSError(domain: "GlobalCrash", code: 11, userInfo: [NSLocalizedDescriptionKey: "global main replay"]),
+            store: store
+        )
+        let dispatched = await MainActor.run {
+            DebugBundleCrashReporter.replayPendingCrash(store: store)
+        }
+        XCTAssertTrue(dispatched)
+        await DebugBundle.flush()
+        let events = await transport.recordedBatches().flatMap { $0 }
+        XCTAssertEqual(events.first?.eventId, saved.eventId)
+    }
 }
 
 private struct ReplayLegacyQueue: DebugBundleQueueStoring {

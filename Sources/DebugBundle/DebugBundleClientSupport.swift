@@ -1,4 +1,35 @@
 import Foundation
+#if os(iOS) || os(tvOS) || os(watchOS)
+import os
+#elseif os(macOS)
+import Darwin
+#endif
+
+func debugBundleAvailableMemoryBytes() -> Int64? {
+    #if os(iOS) || os(tvOS) || os(watchOS)
+    let available = os_proc_available_memory()
+    return available > 0 ? Int64(available) : nil
+    #elseif os(macOS)
+    var stats = vm_statistics64()
+    var count = mach_msg_type_number_t(
+        MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride
+    )
+    let result = withUnsafeMutablePointer(to: &stats) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+        }
+    }
+    guard result == KERN_SUCCESS else { return nil }
+    var pageSize: vm_size_t = 0
+    guard host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS, pageSize > 0 else { return nil }
+    let availablePages = UInt64(stats.free_count) + UInt64(stats.inactive_count)
+    let (bytes, overflow) = availablePages.multipliedReportingOverflow(by: UInt64(pageSize))
+    guard !overflow else { return Int64.max }
+    return bytes > UInt64(Int64.max) ? Int64.max : Int64(bytes)
+    #else
+    return nil
+    #endif
+}
 
 func debugBundleIsException(_ eventType: String) -> Bool {
     eventType == DebugBundleEventType.frontendException || eventType == "backend_exception"
