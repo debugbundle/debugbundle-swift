@@ -1,15 +1,31 @@
 import Foundation
 #if os(iOS) || os(tvOS) || os(watchOS)
 import os
-#elseif os(macOS)
+#endif
+#if os(macOS) || targetEnvironment(simulator)
 import Darwin
 #endif
 
 func debugBundleAvailableMemoryBytes() -> Int64? {
     #if os(iOS) || os(tvOS) || os(watchOS)
     let available = os_proc_available_memory()
-    return available > 0 ? Int64(available) : nil
+    if available > 0 {
+        return Int64(available)
+    }
+    #if targetEnvironment(simulator)
+    return debugBundleDarwinAvailableMemoryBytes()
+    #else
+    return nil
+    #endif
     #elseif os(macOS)
+    return debugBundleDarwinAvailableMemoryBytes()
+    #else
+    return nil
+    #endif
+}
+
+#if os(macOS) || targetEnvironment(simulator)
+private func debugBundleDarwinAvailableMemoryBytes() -> Int64? {
     var stats = vm_statistics64()
     var count = mach_msg_type_number_t(
         MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride
@@ -26,10 +42,8 @@ func debugBundleAvailableMemoryBytes() -> Int64? {
     let (bytes, overflow) = availablePages.multipliedReportingOverflow(by: UInt64(pageSize))
     guard !overflow else { return Int64.max }
     return bytes > UInt64(Int64.max) ? Int64.max : Int64(bytes)
-    #else
-    return nil
-    #endif
 }
+#endif
 
 func debugBundleIsException(_ eventType: String) -> Bool {
     eventType == DebugBundleEventType.frontendException || eventType == "backend_exception"

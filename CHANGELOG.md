@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-25
+
+- Fall back to `host_statistics64` available-memory reporting on iOS Simulator when `os_proc_available_memory()` returns `0`.
+
 ## [3.3.0] - 2026-12-25
 
 - Expand telemetry privacy redaction to cover acronym keys, database/broker connection strings, provider tokens, Slack/Discord webhook URLs, PEM private keys, SSNs, and percent-encoded text aligned with the shared privacy conformance corpus.
