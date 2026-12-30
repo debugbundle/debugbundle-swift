@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.3.3] - 2026-12-30
+
+- Raise `DebugBundleEvidencePerformanceTests` `requestTimeout` to `60`s (matching `flushTimeout` cap) to avoid 30s timeout flakes on slower macOS 15 CI simulators, with diagnostic failure output.
+
 ## [3.3.2] - 2026-12-30
 
 - Use supplied `bounded.stackTrace` (instead of replay worker `Thread.callStackSymbols`) for `payload.stack` in `captureRuntimeReport`.

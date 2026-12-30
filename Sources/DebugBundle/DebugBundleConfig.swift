@@ -122,7 +122,7 @@ public struct DebugBundleConfig: Sendable {
         redactFields: Set<String> = DebugBundleConfig.defaultRedactFields,
         redactExactFields: Set<String> = [],
         headerAllowlist: Set<String> = DebugBundleConfig.defaultHeaderAllowlist,
-        sdkVersion: String = "3.3.2",
+        sdkVersion: String = "3.3.3",
         beforeSend: DebugBundleBeforeSend? = nil
     ) {
         self.projectToken = projectToken

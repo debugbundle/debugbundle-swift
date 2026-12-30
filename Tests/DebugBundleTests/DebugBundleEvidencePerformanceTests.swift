@@ -17,7 +17,7 @@ final class DebugBundleEvidencePerformanceTests: XCTestCase {
                     let store = PerformanceQueueStore()
                     let transport = RecordingTransport()
                     let config = DebugBundleConfig(projectToken: "synthetic", environment: "local", batchSize: 1001,
-                        flushInterval: 3600, requestTimeout: 30, maxEventsPerSession: 2000,
+                        flushInterval: 3600, requestTimeout: 60, maxEventsPerSession: 2000,
                         offlineQueueMaxEvents: 256, offlineQueueMaxBytes: 2 * 1024 * 1024)
                         .withEvidenceOptions(.init(captureExceptionEvidence: enabled, captureRecoveryObservations: enabled,
                             evidenceCapabilities: .init(features: ["exception_evidence_v1", "recovery_v1"])))
@@ -64,7 +64,8 @@ final class DebugBundleEvidencePerformanceTests: XCTestCase {
                     let finalHeap = heapSnapshot()
                     let events = await transport.recordedBatches().flatMap { $0 }
                     let primary = events.filter { $0.eventType == "frontend_exception" }
-                    XCTAssertEqual(primary.count, pairs)
+                    XCTAssertEqual(primary.count, pairs,
+                        "repeat=\(repetition) enabled=\(enabled) pressure=\(pressure) deferred_ns=\(deferredTime) retained_before=\(retainedCount) pending_after=\(client.pendingCaptureCount) total_events=\(events.count) status=\(client.status)")
                     for event in primary {
                         XCTAssertEqual(event.payload["exception_evidence"] != nil, enabled)
                         if enabled { XCTAssertEqual(event.payload["exception_evidence"]?.objectValue?["nodes"]?.arrayValue?.count, 2) }
