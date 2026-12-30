@@ -31,8 +31,11 @@ extension DebugBundleClient {
         merged["stack_trace"] = JSONValue.array(bounded.stackTrace.map(JSONValue.string))
         merged["trace_origin"] = bounded.traceOrigin
         let snapshot = report.isCurrent ? exceptionContextSnapshot() : (breadcrumbs: [], probes: [:])
+        let stackText = bounded.stackTrace.isEmpty
+            ? (report.isCurrent ? Thread.callStackSymbols.joined(separator: "\n") : "")
+            : bounded.stackTrace.joined(separator: "\n")
         var payload: [String: JSONValue] = ["error": .object(debugBundleSafeErrorPayload(error)),
-            "stack": .string(Thread.callStackSymbols.joined(separator: "\n")),
+            "stack": .string(stackText),
             "context": .object(redactor.sanitizeContextDictionary(merged)), "breadcrumbs": .array(snapshot.breadcrumbs)]
         if report.isCurrent && config.probeFlushOnError { payload["probe_data"] = .object(snapshot.probes) }
         var envelope = makeEnvelope(eventType: DebugBundleEventType.frontendException, payload: payload,

@@ -111,6 +111,22 @@ final class DebugBundleNativeExceptionEvidenceTests: XCTestCase {
         try assertValid(graph)
     }
 
+    func testParsedFunctionHandlesBinaryNamesContainingSpaces() {
+        XCTAssertEqual(
+            DebugBundleExceptionEvidence.parsedFunction("0   My App Name   0x0000000104a2b1c0 checkoutSubmit + 42"),
+            "checkoutSubmit"
+        )
+        XCTAssertEqual(
+            DebugBundleExceptionEvidence.parsedFunction("1   DebugBundle Tests   0x123 $s11DebugBundle7FailureV + 12"),
+            "$s11DebugBundle7FailureV"
+        )
+        // Guard against backtracking ReDoS on long malformed whitespace lines.
+        let started = Date()
+        XCTAssertNil(DebugBundleExceptionEvidence.parsedFunction("0" + String(repeating: " ", count: 2046) + "!"))
+        XCTAssertNil(DebugBundleExceptionEvidence.parsedFunction("0" + String(repeating: " ", count: 2040) + " + 1"))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.25)
+    }
+
     private func assertValid(_ graph: JSONValue, file: StaticString = #filePath, line: UInt = #line) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "evidence-wire-cases", withExtension: "json"))
         let corpus = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))

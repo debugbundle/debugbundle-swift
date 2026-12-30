@@ -123,10 +123,68 @@ enum DebugBundleExceptionEvidence {
         }
 
     }
-    private static let expression = try? NSRegularExpression(pattern: #"^\s*\d+\s+\S+\s+0x[\da-fA-F]+\s+(.+?)\s+\+\s+\d+\s*$"#)
+    private static func isAsciiWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0D || byte == 0x0A
+    }
+    private static func isAsciiDigit(_ byte: UInt8) -> Bool {
+        byte >= 0x30 && byte <= 0x39
+    }
+    private static func isAsciiHexDigit(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66)
+    }
+
+    /// Linear O(n) parser for Apple callStackSymbols lines (including binary names containing spaces).
+    /// Format: `<ws>?<digits><ws><module><ws>0x<hex><ws><symbol><ws>+<ws><digits><ws>?`
     static func parsedFunction(_ line: String) -> String? {
-            guard let match = expression?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                  let range = Range(match.range(at: 1), in: line) else { return nil }
-            return String(line[range])
+        let bytes = Array(line.utf8)
+        let count = bytes.count
+        var start = 0
+        var end = count
+        while start < end && isAsciiWhitespace(bytes[start]) { start += 1 }
+        while end > start && isAsciiWhitespace(bytes[end - 1]) { end -= 1 }
+
+        // Leading frame index digits + whitespace
+        let digitStart = start
+        while start < end && isAsciiDigit(bytes[start]) { start += 1 }
+        guard start > digitStart else { return nil }
+        let wsAfterIndex = start
+        while start < end && isAsciiWhitespace(bytes[start]) { start += 1 }
+        guard start > wsAfterIndex else { return nil }
+
+        // Trailing `<ws>+<ws><offset_digits>`
+        let offsetEnd = end
+        while end > start && isAsciiDigit(bytes[end - 1]) { end -= 1 }
+        guard end < offsetEnd else { return nil }
+        let wsBeforeOffset = end
+        while end > start && isAsciiWhitespace(bytes[end - 1]) { end -= 1 }
+        guard end < wsBeforeOffset else { return nil }
+        guard end > start && bytes[end - 1] == 0x2B else { return nil } // '+'
+        end -= 1
+        let wsBeforePlus = end
+        while end > start && isAsciiWhitespace(bytes[end - 1]) { end -= 1 }
+        guard end < wsBeforePlus else { return nil }
+
+        // Scan linearly for `<ws>0x<hex><ws>` after at least one non-whitespace module character.
+        var cursor = start
+        var sawModuleChar = false
+        while cursor < end {
+            if !isAsciiWhitespace(bytes[cursor]) {
+                sawModuleChar = true
+                cursor += 1
+                continue
+            }
+            while cursor < end && isAsciiWhitespace(bytes[cursor]) { cursor += 1 }
+            if sawModuleChar && cursor + 2 < end && bytes[cursor] == 0x30 && bytes[cursor + 1] == 0x78 {
+                var hexCursor = cursor + 2
+                while hexCursor < end && isAsciiHexDigit(bytes[hexCursor]) { hexCursor += 1 }
+                if hexCursor > cursor + 2 && hexCursor < end && isAsciiWhitespace(bytes[hexCursor]) {
+                    var fnStart = hexCursor
+                    while fnStart < end && isAsciiWhitespace(bytes[fnStart]) { fnStart += 1 }
+                    guard fnStart < end else { return nil }
+                    return String(decoding: bytes[fnStart..<end], as: UTF8.self)
+                }
+            }
         }
+        return nil
+    }
 }

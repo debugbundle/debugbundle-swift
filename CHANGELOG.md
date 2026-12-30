@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-30
+
+- Use supplied `bounded.stackTrace` (instead of replay worker `Thread.callStackSymbols`) for `payload.stack` in `captureRuntimeReport`.
+- Replace regex stack-frame parsing in `DebugBundleExceptionEvidence.parsedFunction` with a linear `O(n)` UTF-8 byte scanner supporting binary/module names with spaces without backtracking.
+
 ## [3.3.1] - 2026-12-25
 
 - Fall back to `host_statistics64` available-memory reporting on iOS Simulator when `os_proc_available_memory()` returns `0`.
